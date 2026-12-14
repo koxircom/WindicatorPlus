@@ -3,9 +3,9 @@ using System.Diagnostics;
 using System.Threading;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.3.15.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.15.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.3.15")]
+[assembly: System.Reflection.AssemblyVersion("1.3.16.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.16.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.3.16")]
 
 namespace WindicatorPlus
 {
@@ -44,7 +44,7 @@ namespace WindicatorPlus
                 return;
             }
 
-            RuntimeTrace.LogAppStart(Process.GetCurrentProcess().Id, "1.3.15");
+            RuntimeTrace.LogAppStart(Process.GetCurrentProcess().Id, "1.3.16");
 
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += (s, e) => { };
@@ -62,9 +62,21 @@ namespace WindicatorPlus
             // Desktop watcher
             DesktopWatcher watcher = new DesktopWatcher();
 
-            // Desktop loop switcher (wrap-around virtual desktop)
+            // Desktop loop switcher (wrap-around virtual desktop; only installs WH_KEYBOARD_LL when enabled)
             DesktopLoopSwitcher loopSwitcher = new DesktopLoopSwitcher(watcher, config);
-            loopSwitcher.Start();
+            loopSwitcher.SyncWithConfig();
+            Action<AppConfig> onConfigSaved = cfg =>
+            {
+                if (watermark != null && watermark.IsHandleCreated && !watermark.IsDisposed)
+                {
+                    try { watermark.BeginInvoke(new Action(() => loopSwitcher.SyncWithConfig())); } catch { }
+                }
+                else
+                {
+                    try { loopSwitcher.SyncWithConfig(); } catch { }
+                }
+            };
+            ConfigManager.ConfigSaved += onConfigSaved;
 
             // Tray manager
             TrayIconManager trayManager = new TrayIconManager(config, watermark, watcher);
@@ -105,6 +117,7 @@ namespace WindicatorPlus
                 {
                     SynchronizationContext.Current.Post(_ =>
                     {
+                        try { ConfigManager.ConfigSaved -= onConfigSaved; } catch { }
                         try { loopSwitcher.Dispose(); } catch { }
                         try { watcher.Stop(); } catch { }
                         try { watermark.Dispose(); } catch { }

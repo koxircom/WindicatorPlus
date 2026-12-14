@@ -5,6 +5,28 @@ This project adheres to [Semantic Versioning](https://semver.org/) and is licens
 
 ---
 
+## [v1.3.16] - 2026-12-13
+
+### ⚡ 性能与资源优化 (Performance & Resource Optimization)
+- **任务栏 UIA 跨进程探测缓存与空闲退避**：
+  - 预创建并复用 UIA `Condition` 与 `CacheRequest`，缓存 Windows 11 任务栏 Chevron 与 `TaskbarFrameRepeater` 容器 COM 节点，常规刷新走零树遍历快路径；
+  - 任务栏连续稳定后自动进入 Win32 轻量快路径与空闲退避（轮询间隔从 `500ms` 放宽至 `900ms`，通过句柄/几何/窗口指纹校验跳过冗余 UIA 探测，保底心跳 `5000ms`），并在前台切换、Shell 重排、桌面切换或显示设置变更时通过事件及时唤醒。
+- **后台监控线程自适应降频与降优先级**：
+  - `WatermarkHotkeyMonitorThread` 线程优先级从 `AboveNormal` 调整为 `BelowNormal`；
+  - 鼠标远离水印（>64px）且空闲时轮询间隔从固定 `15ms` 放宽至 `120ms`，仅在靠近、交互、拖拽或按下修饰键时保持 `25ms` 响应；新鲜度守护检查从 `~150ms` 调整为 `400ms`。
+- **Z 序协调定时器动态降频**：
+  - UI 线程 `_zOrderTimer` 空闲周期从 `200ms` 放宽至 `1500ms`，右键菜单打开期间自动切回 `250ms`，常态由 WinEvent Hook 驱动。
+- **按需挂载全局键盘钩子 (`WH_KEYBOARD_LL`)**：
+  - 仅在启用“虚拟桌面循环切换（`DesktopLoopEnabled`）”时安装全局低级键盘钩子；配置保存后通过 `ConfigSaved` 事件动态挂载或卸载，避免未启用功能时截获系统按键。
+
+### 📦 发布与下载 (Release Assets)
+- `WindicatorPlus-v1.3.16.exe`：单文件独立免安装可执行程序，双击即用；
+- `WindicatorPlus-v1.3.16-Portable.zip`：便携式绿色压缩包，配置自动存储于 `%APPDATA%\WindicatorPlus\config.ini`；
+- `WindicatorPlus-v1.3.16-Source.zip`：对应标签源码归档；
+- `SHA256SUMS.txt`：附件 SHA-256 校验值。
+
+---
+
 ## [v1.3.15] - 2026-10-31
 
 ### 🚀 优化与新增 (Features & Improvements)

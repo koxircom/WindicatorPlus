@@ -129,9 +129,9 @@ namespace WindicatorPlus
                 ShowContextMenuAboveTaskbar();
             };
 
-            // UI 线程 Z 序协调定时器 (200ms)
+            // UI 线程 Z 序协调兜底定时器 (空闲 1500ms，菜单打开期 250ms；实时事件已由 WinEvent Hook 驱动)
             _zOrderTimer = new Timer();
-            _zOrderTimer.Interval = 200;
+            _zOrderTimer.Interval = 1500;
             _zOrderTimer.Tick += (s, e) =>
             {
                 ReconcileTaskbarOverlayOrder();
@@ -161,9 +161,25 @@ namespace WindicatorPlus
                 NativeMethods.WINEVENT_OUTOFCONTEXT);
         }
 
+        private long _lastTaskbarActivityNotifyTicks = 0;
+
+        private void NotifyWatermarkTaskbarActivity()
+        {
+            if (_watermark == null || _disposed) return;
+            long now = Stopwatch.GetTimestamp();
+            long prev = System.Threading.Interlocked.Read(ref _lastTaskbarActivityNotifyTicks);
+            if (prev > 0 && ((now - prev) * 1000) / Stopwatch.Frequency < 250)
+            {
+                return;
+            }
+            System.Threading.Interlocked.Exchange(ref _lastTaskbarActivityNotifyTicks, now);
+            _watermark.NotifyTaskbarActivity();
+        }
+
         private void OnForegroundChanged(IntPtr hWinEventHook, uint eventType, IntPtr hWnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
         {
             if (_disposed) return;
+            NotifyWatermarkTaskbarActivity();
             // 契约：不操作前台/不抓任何文本；回调合并BeginInvoke至已有_watermark（始终有Handle）UI线程触发Reconcile，无需主动创建/Show menuhost
             if (System.Threading.Interlocked.CompareExchange(ref _isForegroundReconcilePending, 1, 0) == 0)
             {
@@ -219,6 +235,7 @@ namespace WindicatorPlus
             if (IsOurAppWindow(hWnd)) return;
 
             // 7. 合并调度：复用合并 BeginInvoke 至 _watermark UI 线程触发 Reconcile
+            NotifyWatermarkTaskbarActivity();
             if (System.Threading.Interlocked.CompareExchange(ref _isShellReorderReconcilePending, 1, 0) == 0)
             {
                 if (_watermark != null && !_watermark.IsDisposed && _watermark.IsHandleCreated)
@@ -384,6 +401,7 @@ namespace WindicatorPlus
             _contextMenu.Opened += (s, e) =>
             {
                 if (_disposed) return;
+                if (_zOrderTimer != null) _zOrderTimer.Interval = 250;
                 ReconcileTaskbarOverlayOrder();
                 if (_watermark != null && !_watermark.IsDisposed && _watermark.IsHandleCreated)
                 {
@@ -416,6 +434,7 @@ namespace WindicatorPlus
                     }
                 }
                 if (_disposed) return;
+                if (_zOrderTimer != null) _zOrderTimer.Interval = 1500;
                 ReconcileTaskbarOverlayOrder();
                 if (_watermark != null && !_watermark.IsDisposed && _watermark.IsHandleCreated)
                 {
@@ -581,6 +600,7 @@ namespace WindicatorPlus
             _totalDesktops = Math.Max(1, total);
 
             string customName = _config.GetDesktopName(_currentDesktop);
+            _watermark.NotifyTaskbarActivity();
             _watermark.SetDesktop(current, total, customName);
 
             UpdateDesktopHeader();

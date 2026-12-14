@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20Windows%2010-informational.svg)](README.md)
-[![Release](https://img.shields.io/badge/Release-v1.3.15-success.svg)](https://github.com/koxircom/WindicatorPlus/releases/tag/v1.3.15)
+[![Release](https://img.shields.io/badge/Release-v1.3.16-success.svg)](https://github.com/koxircom/WindicatorPlus/releases/tag/v1.3.16)
 
 **Windicator+** 是专为 Windows 11 深度优化的原生 C#/.NET 虚拟桌面任务栏吸附式指示器（同时保留 Windows 10 回退兼容机制）。
 
@@ -20,7 +20,7 @@
   - 支持为每个虚拟桌面单独分配专属霓虹颜色（深海蓝、赛博紫、极光绿、暖琥珀等）；
   - 切换桌面时水印编号、名称及分隔线实时秒级平滑变色；
 - 🚀 **任务栏智能吸附与空间退让 (Taskbar Smart Avoidance & Float)**：
-  - 基于 Windows 11 原生 COM `CUIAutomation8` 批量缓存读取与时间预算保护；
+  - 基于 Windows 11 原生 COM `CUIAutomation8` 节点缓存、Win32 轻量快路径与空闲退避机制，常态大幅减少跨进程 UIA 遍历开销；
   - 优先锁定 Windows 11 XAML 任务栏容器，防止兼容列表误探测；
   - **空间不足上浮避让**：当任务栏图标增多导致可用空间不足以完整容纳指示器时，指示器自动上浮至任务栏上方 8px 处浮动，拒绝难看截断或强行挤压；
   - **自动回栏**：当任务栏空间恢复宽裕后，自动恢复停靠回任务栏原位；
@@ -31,7 +31,7 @@
 - ⌨️ **便捷桌面管理与快捷操作**：
   - 按住修饰键（默认 Ctrl）可随时将指示器拖拽至屏幕任意位置；
   - 单击托盘图标弹出右键菜单，双击直接唤起现代深色设置中心；
-  - 支持虚拟桌面循环切换（首尾桌面无缝滚轮/快捷键跳转）。
+  - 支持虚拟桌面循环切换（按需动态挂载全局键盘钩子，关闭时不占用按键监听）。
 
 ---
 
@@ -39,7 +39,7 @@
 
 1. **客观开销**：软件主要基于系统注册表通知与系统事件监听，常态空闲低开销，但包含必要的界面重绘、层级协调与空间监测逻辑，运行时存在合理微量 CPU 消耗，不作“绝对 0% CPU”等不实承诺。
 2. **遮挡与层级边界**：置顶悬浮指示器属于 Win32 分层窗口，在第三方全屏独占游戏、特定顶层窗口或截屏工具下可能存在层级重叠，已内置防遮挡与避让机制但无法保证在任意第三方场景下“永不遮挡”。
-3. **平台支持**：架构保留了 Windows 10 回退兼容代码路径，但本次 v1.3.15 版本的全套自动化回归测试与端到端实机验收仅在当前 Windows 11 平台上严格执行。
+3. **平台支持**：架构保留了 Windows 10 回退兼容代码路径，但当前 v1.3.16 版本的自动化回归测试与实机验收仅在 Windows 11 平台上严格执行。
 
 ---
 
@@ -57,9 +57,9 @@ build.bat
 
 ## 📦 快速下载
 
-前往 [GitHub Releases (v1.3.15)](https://github.com/koxircom/WindicatorPlus/releases/tag/v1.3.15) 下载预编译文件：
-- `WindicatorPlus-v1.3.15.exe`：单文件免安装，双击即用；
-- `WindicatorPlus-v1.3.15-Portable.zip`：便携式绿色压缩包，配置自动保存在 `%APPDATA%\WindicatorPlus\config.ini`。
+前往 [GitHub Releases (v1.3.16)](https://github.com/koxircom/WindicatorPlus/releases/tag/v1.3.16) 下载预编译文件：
+- `WindicatorPlus-v1.3.16.exe`：单文件免安装，双击即用；
+- `WindicatorPlus-v1.3.16-Portable.zip`：便携式绿色压缩包，配置自动保存在 `%APPDATA%\WindicatorPlus\config.ini`。
 
 ---
 

@@ -81,6 +81,18 @@ namespace WindicatorPlus
             _proc = HookCallback;
         }
 
+        public void SyncWithConfig()
+        {
+            if (_config != null && _config.DesktopLoopEnabled)
+            {
+                Start();
+            }
+            else
+            {
+                Stop();
+            }
+        }
+
         public void Start()
         {
             if (_hookId == IntPtr.Zero)

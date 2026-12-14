@@ -37,6 +37,18 @@ namespace WindicatorPlus
 
         private IUIAutomation2 _uia;
         private IUIAutomationCacheRequest _buttonCacheRequest;
+        private IUIAutomationCacheRequest _chevronDiscoverCacheRequest;
+        private IUIAutomationCacheRequest _chevronRefreshCacheRequest;
+        private IUIAutomationCondition _btnCond;
+        private IUIAutomationCondition _repeaterCond;
+        private IUIAutomationCondition _frameCond;
+        private IUIAutomationCondition _chevronCond;
+        private readonly List<object> _ownedComObjects = new List<object>(16);
+
+        private IntPtr _cachedTaskbarHwnd = IntPtr.Zero;
+        private IntPtr _cachedTrayHwnd = IntPtr.Zero;
+        private IUIAutomationElement _cachedContainer;
+        private IUIAutomationElement _cachedChevron;
         private bool _disposed;
 
         public uint ConnectionTimeout
@@ -82,12 +94,66 @@ namespace WindicatorPlus
                 _buttonCacheRequest.AddProperty(UIA_NamePropertyId);
                 _buttonCacheRequest.AddProperty(UIA_BoundingRectanglePropertyId);
                 _buttonCacheRequest.AutomationElementMode = AutomationElementMode.AutomationElementMode_None;
+
+                _chevronDiscoverCacheRequest = _uia.CreateCacheRequest();
+                _chevronDiscoverCacheRequest.AddProperty(UIA_BoundingRectanglePropertyId);
+                _chevronDiscoverCacheRequest.AutomationElementMode = AutomationElementMode.AutomationElementMode_Full;
+
+                _chevronRefreshCacheRequest = _uia.CreateCacheRequest();
+                _chevronRefreshCacheRequest.AddProperty(UIA_BoundingRectanglePropertyId);
+                _chevronRefreshCacheRequest.AutomationElementMode = AutomationElementMode.AutomationElementMode_None;
+
+                _btnCond = TrackOwned(_uia.CreatePropertyCondition(UIA_ControlTypePropertyId, UIA_ButtonControlTypeId));
+                _repeaterCond = TrackOwned(_uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, "TaskbarFrameRepeater"));
+                _frameCond = TrackOwned(_uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, "TaskbarFrame"));
+
+                var cls = TrackOwned(_uia.CreatePropertyCondition(UIA_ClassNamePropertyId, "SystemTray.ChevronIcon"));
+                var zh = TrackOwned(_uia.CreatePropertyCondition(UIA_NamePropertyId, "显示隐藏的图标"));
+                var en = TrackOwned(_uia.CreatePropertyCondition(UIA_NamePropertyId, "Show hidden icons"));
+                var names = TrackOwned(_uia.CreateOrCondition(zh, en));
+                var identity = TrackOwned(_uia.CreateOrCondition(cls, names));
+                _chevronCond = TrackOwned(_uia.CreateAndCondition(_btnCond, identity));
             }
             catch
             {
                 Dispose();
                 throw;
             }
+        }
+
+        private T TrackOwned<T>(T comObj) where T : class
+        {
+            if (comObj != null && Marshal.IsComObject(comObj))
+            {
+                _ownedComObjects.Add(comObj);
+            }
+            return comObj;
+        }
+
+        private void InvalidateChevronCache()
+        {
+            if (_cachedChevron != null)
+            {
+                if (Marshal.IsComObject(_cachedChevron))
+                {
+                    try { Marshal.ReleaseComObject(_cachedChevron); } catch { }
+                }
+                _cachedChevron = null;
+            }
+            _cachedTrayHwnd = IntPtr.Zero;
+        }
+
+        private void InvalidateContainerCache()
+        {
+            if (_cachedContainer != null)
+            {
+                if (Marshal.IsComObject(_cachedContainer))
+                {
+                    try { Marshal.ReleaseComObject(_cachedContainer); } catch { }
+                }
+                _cachedContainer = null;
+            }
+            _cachedTaskbarHwnd = IntPtr.Zero;
         }
 
         public static void CheckBudget(Stopwatch sw, string stage)
@@ -169,16 +235,19 @@ namespace WindicatorPlus
 
             using (RcwTracker tracker = new RcwTracker())
             {
-                IUIAutomationElement taskbarElem = tracker.Track(_uia.ElementFromHandle(hTaskbar));
-                if (taskbarElem == null)
+                if (hTaskbar != _cachedTaskbarHwnd)
                 {
-                    throw new InvalidOperationException("AutomationElementNull from Shell_TrayWnd handle");
+                    InvalidateContainerCache();
+                }
+                if (hTray != _cachedTrayHwnd)
+                {
+                    InvalidateChevronCache();
                 }
 
-                CheckBudget(probeStopwatch, "ElementFromHandle");
-                IUIAutomationTreeWalker walker = tracker.Track(_uia.ControlViewWalker);
+                IUIAutomationElement taskbarElem = null;
+                IUIAutomationTreeWalker walker = null;
 
-                // Stage 1: Find Chevron (优先从 hTray shallow 查找，未命中再从 taskbarElem 查找，两者同预算)
+                // Stage 1: Find Chevron (优先 Win10 原生按钮，其次复用缓存的 Win11 Chevron COM 节点，最后才做树遍历)
                 currentStage = "FindChevron";
                 // 1.1 针对 Windows 10: TrayNotifyWnd 内部直接含有 Win32 原生 "Button" 窗口
                 if (hTray != IntPtr.Zero)
@@ -199,78 +268,136 @@ namespace WindicatorPlus
                     }
                 }
 
+                // 1.2 Fast-path: 直接对缓存的 Chevron 元素读取最新 BoundingRectangle（零树遍历）
+                if (observedChevronRect.IsEmpty && _cachedChevron != null && _cachedTrayHwnd == hTray)
+                {
+                    try
+                    {
+                        CheckBudget(probeStopwatch, "RefreshCachedChevron");
+                        IUIAutomationElement refreshed = tracker.Track(_cachedChevron.BuildUpdatedCache(_chevronRefreshCacheRequest));
+                        if (refreshed != null)
+                        {
+                            currentStage = "readChevron";
+                            tagRECT rect = refreshed.CachedBoundingRectangle;
+                            if (rect.right > rect.left && rect.bottom > rect.top)
+                            {
+                                observedChevronRect = Rectangle.FromLTRB(rect.left, rect.top, rect.right, rect.bottom);
+                            }
+                            else
+                            {
+                                InvalidateChevronCache();
+                            }
+                        }
+                        else
+                        {
+                            InvalidateChevronCache();
+                        }
+                    }
+                    catch
+                    {
+                        InvalidateChevronCache();
+                    }
+                }
+
                 if (observedChevronRect.IsEmpty && hTray != IntPtr.Zero)
                 {
                     IUIAutomationElement trayElem = tracker.Track(_uia.ElementFromHandle(hTray));
                     if (trayElem != null)
                     {
-                        observedChevronRect = FindChevronButtonInternal(trayElem, walker, tracker, probeStopwatch, ref currentStage, maxDepth: 4);
+                        observedChevronRect = FindChevronButtonInternal(trayElem, hTray, probeStopwatch, ref currentStage);
                     }
                 }
 
                 if (observedChevronRect.IsEmpty)
                 {
                     CheckBudget(probeStopwatch, "FindChevronShellFallback");
-                    observedChevronRect = FindChevronButtonInternal(taskbarElem, walker, tracker, probeStopwatch, ref currentStage, maxDepth: 6);
+                    taskbarElem = tracker.Track(_uia.ElementFromHandle(hTaskbar));
+                    if (taskbarElem == null)
+                    {
+                        throw new InvalidOperationException("AutomationElementNull from Shell_TrayWnd handle");
+                    }
+                    observedChevronRect = FindChevronButtonInternal(taskbarElem, hTray, probeStopwatch, ref currentStage);
                 }
                 CheckBudget(probeStopwatch, "FindChevronCompleted");
 
-                // Stage 2: 优先探测 Windows 11 的 XAML TaskbarFrameRepeater / TaskbarFrame；只有无 Win11 容器时才回退至 Win10 MSTaskListWClass
-                currentStage = "FindRepeater";
-                IUIAutomationElement targetContainer = FindTaskbarFrameRepeaterInternal(taskbarElem, walker, tracker, probeStopwatch);
-                IntPtr hWin10TaskList = IntPtr.Zero;
-
-                if (targetContainer == null)
+                // Stage 2 & 3: 优先复用已缓存的 TaskbarFrameRepeater/TaskbarFrame 容器，直接枚举其子按钮
+                currentStage = "EnumerateButtons";
+                bool usedCachedContainer = false;
+                if (_cachedContainer != null && _cachedTaskbarHwnd == hTaskbar)
                 {
-                    // 仅在无 Win11 XAML 容器时回退探测 Windows 10 原生任务栏应用列表窗口 (MSTaskListWClass)
-                    IntPtr hReBar = NativeMethods.FindWindowEx(hTaskbar, IntPtr.Zero, "ReBarWindow32", null);
-                    if (hReBar != IntPtr.Zero)
+                    try
                     {
-                        IntPtr hTaskSw = NativeMethods.FindWindowEx(hReBar, IntPtr.Zero, "MSTaskSwWClass", null);
-                        if (hTaskSw != IntPtr.Zero)
+                        EnumerateContainerButtons(_cachedContainer, trayLeft, tracker, probeStopwatch, ref currentStage, out validButtonsCount, out maxAppRight);
+                        if (validButtonsCount > 0)
                         {
-                            hWin10TaskList = NativeMethods.FindWindowEx(hTaskSw, IntPtr.Zero, "MSTaskListWClass", null);
+                            usedCachedContainer = true;
+                        }
+                        else
+                        {
+                            InvalidateContainerCache();
                         }
                     }
-                    if (hWin10TaskList == IntPtr.Zero)
+                    catch
                     {
-                        hWin10TaskList = NativeMethods.FindWindowEx(hTaskbar, IntPtr.Zero, "MSTaskListWClass", null);
-                    }
-
-                    if (hWin10TaskList != IntPtr.Zero)
-                    {
-                        targetContainer = tracker.Track(_uia.ElementFromHandle(hWin10TaskList));
+                        InvalidateContainerCache();
+                        validButtonsCount = 0;
+                        maxAppRight = 0;
                     }
                 }
-                CheckBudget(probeStopwatch, "FindRepeaterCompleted");
 
-                // Stage 3 & 4: Enumerate buttons with FindAllBuildCache
-                currentStage = "EnumerateButtons";
-                if (targetContainer != null)
+                IntPtr hWin10TaskList = IntPtr.Zero;
+                if (!usedCachedContainer)
                 {
-                    IUIAutomationCondition btnCond = tracker.Track(_uia.CreatePropertyCondition(UIA_ControlTypePropertyId, UIA_ButtonControlTypeId));
-                    IUIAutomationElementArray buttons = tracker.Track(targetContainer.FindAllBuildCache(
-                        TreeScope.TreeScope_Children,
-                        btnCond,
-                        _buttonCacheRequest));
-
-                    CheckBudget(probeStopwatch, "FindAllBuildCacheCompleted");
-
-                    if (buttons != null)
+                    currentStage = "FindRepeater";
+                    if (taskbarElem == null)
                     {
-                        int count = buttons.Length;
-                        for (int i = 0; i < count; i++)
+                        taskbarElem = tracker.Track(_uia.ElementFromHandle(hTaskbar));
+                        if (taskbarElem == null)
                         {
-                            CheckBudget(probeStopwatch, "ProcessAppButton[" + i + "]");
-                            currentStage = "ProcessAppButton";
-
-                            IUIAutomationElement btn = tracker.Track(buttons.GetElement(i));
-                            if (ProcessAppButtonCached(btn, trayLeft, ref maxAppRight))
-                            {
-                                validButtonsCount++;
-                            }
-                            currentStage = "EnumerateButtons";
+                            throw new InvalidOperationException("AutomationElementNull from Shell_TrayWnd handle");
                         }
+                        CheckBudget(probeStopwatch, "ElementFromHandle");
+                    }
+                    if (walker == null)
+                    {
+                        walker = tracker.Track(_uia.ControlViewWalker);
+                    }
+
+                    IUIAutomationElement targetContainer = FindTaskbarFrameRepeaterInternal(taskbarElem, probeStopwatch);
+                    if (targetContainer != null)
+                    {
+                        InvalidateContainerCache();
+                        _cachedContainer = targetContainer;
+                        _cachedTaskbarHwnd = hTaskbar;
+                    }
+                    else
+                    {
+                        // 仅在无 Win11 XAML 容器时回退探测 Windows 10 原生任务栏应用列表窗口 (MSTaskListWClass)
+                        IntPtr hReBar = NativeMethods.FindWindowEx(hTaskbar, IntPtr.Zero, "ReBarWindow32", null);
+                        if (hReBar != IntPtr.Zero)
+                        {
+                            IntPtr hTaskSw = NativeMethods.FindWindowEx(hReBar, IntPtr.Zero, "MSTaskSwWClass", null);
+                            if (hTaskSw != IntPtr.Zero)
+                            {
+                                hWin10TaskList = NativeMethods.FindWindowEx(hTaskSw, IntPtr.Zero, "MSTaskListWClass", null);
+                            }
+                        }
+                        if (hWin10TaskList == IntPtr.Zero)
+                        {
+                            hWin10TaskList = NativeMethods.FindWindowEx(hTaskbar, IntPtr.Zero, "MSTaskListWClass", null);
+                        }
+
+                        if (hWin10TaskList != IntPtr.Zero)
+                        {
+                            targetContainer = tracker.Track(_uia.ElementFromHandle(hWin10TaskList));
+                        }
+                    }
+                    CheckBudget(probeStopwatch, "FindRepeaterCompleted");
+
+                    currentStage = "EnumerateButtons";
+                    if (targetContainer != null)
+                    {
+                        EnumerateContainerButtons(targetContainer, trayLeft, tracker, probeStopwatch, ref currentStage, out validButtonsCount, out maxAppRight);
                     }
                 }
 
@@ -292,49 +419,82 @@ namespace WindicatorPlus
             }
         }
 
+        private void EnumerateContainerButtons(
+            IUIAutomationElement targetContainer,
+            int trayLeft,
+            RcwTracker tracker,
+            Stopwatch probeStopwatch,
+            ref string currentStage,
+            out int validButtonsCount,
+            out int maxAppRight)
+        {
+            validButtonsCount = 0;
+            maxAppRight = 0;
+
+            IUIAutomationElementArray buttons = tracker.Track(targetContainer.FindAllBuildCache(
+                TreeScope.TreeScope_Children,
+                _btnCond,
+                _buttonCacheRequest));
+
+            CheckBudget(probeStopwatch, "FindAllBuildCacheCompleted");
+
+            if (buttons != null)
+            {
+                int count = buttons.Length;
+                for (int i = 0; i < count; i++)
+                {
+                    CheckBudget(probeStopwatch, "ProcessAppButton[" + i + "]");
+                    currentStage = "ProcessAppButton";
+
+                    IUIAutomationElement btn = tracker.Track(buttons.GetElement(i));
+                    if (ProcessAppButtonCached(btn, trayLeft, ref maxAppRight))
+                    {
+                        validButtonsCount++;
+                    }
+                    currentStage = "EnumerateButtons";
+                }
+            }
+        }
+
         private Rectangle FindChevronButtonInternal(
             IUIAutomationElement root,
-            IUIAutomationTreeWalker walker,
-            RcwTracker tracker,
+            IntPtr hTray,
             Stopwatch sw,
-            ref string currentStage,
-            int maxDepth = 6)
+            ref string currentStage)
         {
-            if (root == null || walker == null) return Rectangle.Empty;
+            if (root == null) return Rectangle.Empty;
 
             CheckBudget(sw, "FindChevronBatch");
-            var cls = tracker.Track(_uia.CreatePropertyCondition(UIA_ClassNamePropertyId, "SystemTray.ChevronIcon"));
-            var zh = tracker.Track(_uia.CreatePropertyCondition(UIA_NamePropertyId, "显示隐藏的图标"));
-            var en = tracker.Track(_uia.CreatePropertyCondition(UIA_NamePropertyId, "Show hidden icons"));
-            var names = tracker.Track(_uia.CreateOrCondition(zh, en));
-            var identity = tracker.Track(_uia.CreateOrCondition(cls, names));
-            var button = tracker.Track(_uia.CreatePropertyCondition(UIA_ControlTypePropertyId, UIA_ButtonControlTypeId));
-            var condition = tracker.Track(_uia.CreateAndCondition(button, identity));
-            var elem = tracker.Track(root.FindFirstBuildCache(TreeScope.TreeScope_Descendants, condition, _buttonCacheRequest));
+            var elem = root.FindFirstBuildCache(TreeScope.TreeScope_Descendants, _chevronCond, _chevronDiscoverCacheRequest);
             CheckBudget(sw, "FindChevronBatchCompleted");
             if (elem == null) return Rectangle.Empty;
             currentStage = "readChevron";
             tagRECT rect = elem.CachedBoundingRectangle;
             if (rect.right <= rect.left || rect.bottom <= rect.top)
+            {
+                if (Marshal.IsComObject(elem))
+                {
+                    try { Marshal.ReleaseComObject(elem); } catch { }
+                }
                 throw new InvalidOperationException("App button geometry unavailable");
+            }
+            InvalidateChevronCache();
+            _cachedChevron = elem;
+            _cachedTrayHwnd = hTray;
             return Rectangle.FromLTRB(rect.left, rect.top, rect.right, rect.bottom);
         }
 
         private IUIAutomationElement FindTaskbarFrameRepeaterInternal(
             IUIAutomationElement root,
-            IUIAutomationTreeWalker walker,
-            RcwTracker tracker,
             Stopwatch sw)
         {
-            if (root == null || walker == null) return null;
+            if (root == null) return null;
 
             CheckBudget(sw, "FindRepeaterQuery");
-            var repeaterCondition = tracker.Track(_uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, "TaskbarFrameRepeater"));
-            var repeater = tracker.Track(root.FindFirst(TreeScope.TreeScope_Descendants, repeaterCondition));
+            var repeater = root.FindFirst(TreeScope.TreeScope_Descendants, _repeaterCond);
             CheckBudget(sw, "FindRepeaterQueryCompleted");
             if (repeater != null) return repeater;
-            var frameCondition = tracker.Track(_uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, "TaskbarFrame"));
-            var frame = tracker.Track(root.FindFirst(TreeScope.TreeScope_Descendants, frameCondition));
+            var frame = root.FindFirst(TreeScope.TreeScope_Descendants, _frameCond);
             CheckBudget(sw, "FindFrameQueryCompleted");
             return frame;
         }
@@ -391,15 +551,33 @@ namespace WindicatorPlus
             if (!_disposed)
             {
                 _disposed = true;
-                if (_buttonCacheRequest != null)
+                InvalidateChevronCache();
+                InvalidateContainerCache();
+                for (int i = _ownedComObjects.Count - 1; i >= 0; i--)
                 {
-                    try
+                    object obj = _ownedComObjects[i];
+                    if (obj != null && Marshal.IsComObject(obj))
                     {
-                        Marshal.ReleaseComObject(_buttonCacheRequest);
+                        try { Marshal.ReleaseComObject(obj); } catch { }
                     }
-                    catch { }
-                    _buttonCacheRequest = null;
                 }
+                _ownedComObjects.Clear();
+                _btnCond = null;
+                _repeaterCond = null;
+                _frameCond = null;
+                _chevronCond = null;
+
+                foreach (var cr in new[] { _chevronRefreshCacheRequest, _chevronDiscoverCacheRequest, _buttonCacheRequest })
+                {
+                    if (cr != null)
+                    {
+                        try { Marshal.ReleaseComObject(cr); } catch { }
+                    }
+                }
+                _chevronRefreshCacheRequest = null;
+                _chevronDiscoverCacheRequest = null;
+                _buttonCacheRequest = null;
+
                 if (_uia != null)
                 {
                     try

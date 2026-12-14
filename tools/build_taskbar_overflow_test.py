@@ -303,9 +303,9 @@ def main():
     target_exe = args.target
     if not target_exe:
         candidate_root = os.path.join(root_dir, "WindicatorPlus.exe")
-        candidate_v1315 = os.path.join(root_dir, "out", "v1.3.15", "WindicatorPlus.exe")
-        if os.path.isfile(candidate_v1315):
-            target_exe = candidate_v1315
+        candidate_v1316 = os.path.join(root_dir, "out", "v1.3.16", "WindicatorPlus.exe")
+        if os.path.isfile(candidate_v1316):
+            target_exe = candidate_v1316
         elif os.path.isfile(candidate_root):
             target_exe = candidate_root
         else:

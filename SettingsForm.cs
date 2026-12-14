@@ -10,7 +10,7 @@ namespace WindicatorPlus
 {
     public class SettingsForm : Form
     {
-        public const string CURRENT_VERSION = "v1.3.15";
+        public const string CURRENT_VERSION = "v1.3.16";
 
 
         private AppConfig _config;

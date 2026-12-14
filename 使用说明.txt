@@ -5,7 +5,7 @@
 【项目简介】
 Windicator+ 是一款轻量、绿色免安装的 Windows 11 虚拟桌面任务栏与桌面指示器工具。
 基于开源项目 Wielding/Windicator 进行演进与深度重构，采用 MIT 开源协议发布。
-当前发布版本：v1.3.15。
+当前发布版本：v1.3.16。
 
 【核心交互与操作说明】
 1. 托盘图标交互：
@@ -18,7 +18,7 @@ Windicator+ 是一款轻量、绿色免安装的 Windows 11 虚拟桌面任务�
    - 任务栏点击菜单（Taskbar Click）：当指示器贴靠在任务栏时，单击指示器可直接呼出控制菜单。
    - 空间不足上浮避让（8px）：动态监测任务栏可用空间；当运行程序过多导致任务栏拥挤、无法完整容纳当前指示器时，指示器自动上浮至任务栏上方 8px（Bottom <= Taskbar.Top - 8）以浮动状态呈现，杜绝强行挤占与难看截断。
    - 恢复回栏：当任务栏可用空间恢复充裕后，指示器自动恢复吸附停靠回任务栏原位。
-   - 菜单 Z 序 200ms 条件检查：后台内置 200ms 周期条件探活，维持 [菜单] > [指示器] > [任务栏着色] > [Shell任务栏] 的层级关系，优化层级并减少异常遮挡。
+   - 菜单 Z 序动态协调：常态由系统 WinEvent 事件驱动并配合 1500ms 兜底检查（右键菜单打开期切至 250ms），维持 [菜单] > [指示器] > [Shell任务栏] 的层级关系，减少异常遮挡与空闲唤醒。
 4. 个性化配置：
    - 每桌面自定义颜色：支持为不同虚拟桌面单独配置专属任务栏强调色（Taskbar Tint）与主题外观。
    - 桌面别名重命名：支持为每个虚拟桌面设定自定义名称（如“主屏开发”、“日常办公”），并在指示器与托盘悬停提示中实时显示。
@@ -33,8 +33,8 @@ Windicator+ 是一款轻量、绿色免安装的 Windows 11 虚拟桌面任务�
    - 开机自启动为完全可选功能，通过注册表当前用户项 HKCU\Software\Microsoft\Windows\CurrentVersion\Run 管理，可随时启闭。
 
 【获取与安装】
-- 官方发布入口：https://github.com/koxircom/WindicatorPlus/releases/tag/v1.3.15
-- 直接下载：可下载预编译的单文件程序 WindicatorPlus.exe 或便携包 WindicatorPlus-v1.3.15-Portable.zip。
+- 官方发布入口：https://github.com/koxircom/WindicatorPlus/releases/tag/v1.3.16
+- 直接下载：可下载预编译的单文件程序 WindicatorPlus-v1.3.16.exe 或便携包 WindicatorPlus-v1.3.16-Portable.zip。
 - 本地编译：基于 Windows 11 自带 .NET Framework 内置编译器（csc.exe），双击 build.bat 即可完成本地零外部依赖构建。
 - 退出与卸载：在托盘或控制菜单点击“退出”即可完全关闭；如需彻底移除，删除本程序文件以及 %APPDATA%\WindicatorPlus 目录即可，零残留。
 

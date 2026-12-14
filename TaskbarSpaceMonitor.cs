@@ -168,6 +168,7 @@ namespace WindicatorPlus
         private int _state = STATE_INIT;
         private Thread _workerThread;
         private readonly ManualResetEvent _stopEvent = new ManualResetEvent(false);
+        private readonly AutoResetEvent _wakeEvent = new AutoResetEvent(false);
         private TaskbarSpaceSnapshot _latestSnapshot = TaskbarSpaceSnapshot.Invalid();
         private readonly object _snapshotLock = new object();
         private readonly int _pollIntervalMs;
@@ -175,6 +176,19 @@ namespace WindicatorPlus
         private Rectangle _lastNativeTrayRect = Rectangle.Empty;
         private Rectangle _lastEffectiveTrayRect = Rectangle.Empty;
         private int _lastValidButtonsCount = 0;
+
+        // Win32 轻量快路径与空闲退避状态（避免稳态时每 500ms 触发跨进程 UIA 树遍历）
+        private const long IDLE_HEARTBEAT_MS = 5000;
+        private const int IDLE_FASTPATH_WAIT_MS = 900;
+        private const int STABLE_POLLS_FOR_IDLE = 3;
+        private int _stableProbeCount = 0;
+        private int _dirtyFlag = 0;
+        private long _lastFullProbeTicks = 0;
+        private IntPtr _lastFastTaskbarHwnd = IntPtr.Zero;
+        private IntPtr _lastFastTrayHwnd = IntPtr.Zero;
+        private Rectangle _lastFastTaskbarRect = Rectangle.Empty;
+        private Rectangle _lastFastNativeTrayRect = Rectangle.Empty;
+        private int _lastFastWindowFingerprint = 0;
 
         private struct ProbeDiagnosticKey
         {
@@ -229,6 +243,17 @@ namespace WindicatorPlus
             _workerThread.Start();
         }
 
+        public void NotifyActivity()
+        {
+            if (Volatile.Read(ref _state) != STATE_RUNNING) return;
+            Interlocked.Exchange(ref _dirtyFlag, 1);
+            try
+            {
+                _wakeEvent.Set();
+            }
+            catch (ObjectDisposedException) { }
+        }
+
         public void Stop()
         {
             // 不可重入保证：仅首次从 RUNNING 跃迁至 STOPPED
@@ -236,6 +261,7 @@ namespace WindicatorPlus
             if (previous == STATE_INIT)
             {
                 _stopEvent.Dispose();
+                _wakeEvent.Dispose();
                 return;
             }
             if (previous != STATE_RUNNING) return;
@@ -257,7 +283,7 @@ namespace WindicatorPlus
         public void Dispose()
         {
             Stop();
-            // 如果线程从未被启动，finally 不会被执行，此时安全清理 _stopEvent
+            // 如果线程从未被启动，finally 不会被执行，此时安全清理 _stopEvent / _wakeEvent
             if (_workerThread == null)
             {
                 try
@@ -265,12 +291,130 @@ namespace WindicatorPlus
                     _stopEvent.Dispose();
                 }
                 catch { }
+                try
+                {
+                    _wakeEvent.Dispose();
+                }
+                catch { }
+            }
+        }
+
+        private static int ComputeVisibleAppWindowFingerprint()
+        {
+            int count = 0;
+            int hash = 17;
+            NativeMethods.EnumWindows((hWnd, lParam) =>
+            {
+                if (!NativeMethods.IsWindowVisible(hWnd)) return true;
+                int ex = NativeMethods.GetWindowLong(hWnd, NativeMethods.GWL_EXSTYLE);
+                if ((ex & NativeMethods.WS_EX_TOOLWINDOW) != 0) return true;
+                if (NativeMethods.GetWindow(hWnd, NativeMethods.GW_OWNER) != IntPtr.Zero) return true;
+                count++;
+                unchecked
+                {
+                    hash = hash * 31 + hWnd.GetHashCode();
+                }
+                return true;
+            }, IntPtr.Zero);
+            unchecked
+            {
+                return (count * 397) ^ hash;
+            }
+        }
+
+        private bool TryWin32FastPathRefresh()
+        {
+            if (ProbeAttemptFunc != null) return false;
+            if (_stableProbeCount < STABLE_POLLS_FOR_IDLE) return false;
+            if (Interlocked.CompareExchange(ref _dirtyFlag, 0, 0) != 0) return false;
+
+            TaskbarSpaceSnapshot cur = GetLatestSnapshot();
+            if (cur == null || !cur.IsValid) return false;
+
+            long nowTicks = Stopwatch.GetTimestamp();
+            long elapsedSinceFullMs = ((nowTicks - _lastFullProbeTicks) * 1000) / Stopwatch.Frequency;
+            if (_lastFullProbeTicks <= 0 || elapsedSinceFullMs >= IDLE_HEARTBEAT_MS)
+            {
+                return false;
+            }
+
+            IntPtr hTaskbar = NativeMethods.FindWindow("Shell_TrayWnd", null);
+            if (hTaskbar == IntPtr.Zero || hTaskbar != _lastFastTaskbarHwnd) return false;
+
+            IntPtr hTray = NativeMethods.FindWindowEx(hTaskbar, IntPtr.Zero, "TrayNotifyWnd", null);
+            if (hTray == IntPtr.Zero || hTray != _lastFastTrayHwnd) return false;
+
+            NativeMethods.RECT rcTb, rcTr;
+            if (!NativeMethods.GetWindowRect(hTaskbar, out rcTb) || !NativeMethods.GetWindowRect(hTray, out rcTr))
+            {
+                return false;
+            }
+
+            Rectangle tbRect = Rectangle.FromLTRB(rcTb.Left, rcTb.Top, rcTb.Right, rcTb.Bottom);
+            Rectangle trRect = Rectangle.FromLTRB(rcTr.Left, rcTr.Top, rcTr.Right, rcTr.Bottom);
+            if (tbRect != _lastFastTaskbarRect || trRect != _lastFastNativeTrayRect)
+            {
+                return false;
+            }
+
+            int fp = ComputeVisibleAppWindowFingerprint();
+            if (fp != _lastFastWindowFingerprint)
+            {
+                return false;
+            }
+
+            // 任务栏句柄、几何、托盘宽度与顶层应用窗口集合均无变化：仅刷新快照时间戳，零 UIA 跨进程调用
+            lock (_snapshotLock)
+            {
+                if (_latestSnapshot != null && _latestSnapshot.IsValid)
+                {
+                    _latestSnapshot = new TaskbarSpaceSnapshot(
+                        _latestSnapshot.MaxAppRight,
+                        _latestSnapshot.TrayLeft,
+                        _latestSnapshot.TaskbarRect,
+                        _latestSnapshot.TrayRect,
+                        true,
+                        nowTicks);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void CaptureFastPathBaseline(bool snapValid)
+        {
+            if (!snapValid)
+            {
+                _stableProbeCount = 0;
+                _lastFastTaskbarHwnd = IntPtr.Zero;
+                _lastFastTrayHwnd = IntPtr.Zero;
+                return;
+            }
+
+            IntPtr hTaskbar = NativeMethods.FindWindow("Shell_TrayWnd", null);
+            IntPtr hTray = hTaskbar != IntPtr.Zero ? NativeMethods.FindWindowEx(hTaskbar, IntPtr.Zero, "TrayNotifyWnd", null) : IntPtr.Zero;
+            NativeMethods.RECT rcTb, rcTr;
+            if (hTaskbar != IntPtr.Zero && hTray != IntPtr.Zero &&
+                NativeMethods.GetWindowRect(hTaskbar, out rcTb) &&
+                NativeMethods.GetWindowRect(hTray, out rcTr))
+            {
+                _lastFastTaskbarHwnd = hTaskbar;
+                _lastFastTrayHwnd = hTray;
+                _lastFastTaskbarRect = Rectangle.FromLTRB(rcTb.Left, rcTb.Top, rcTb.Right, rcTb.Bottom);
+                _lastFastNativeTrayRect = Rectangle.FromLTRB(rcTr.Left, rcTr.Top, rcTr.Right, rcTr.Bottom);
+                _lastFastWindowFingerprint = ComputeVisibleAppWindowFingerprint();
+                _lastFullProbeTicks = Stopwatch.GetTimestamp();
+            }
+            else
+            {
+                _stableProbeCount = 0;
             }
         }
 
         private void WorkerLoop()
         {
             NativeTaskbarAutomation nativeAutomation = null;
+            WaitHandle[] waitHandles = new WaitHandle[] { _stopEvent, _wakeEvent };
             try
             {
                 try
@@ -284,23 +428,41 @@ namespace WindicatorPlus
 
                 while (Volatile.Read(ref _state) == STATE_RUNNING)
                 {
-                    TaskbarSpaceSnapshot snap;
-                    try
+                    bool didFastPath = TryWin32FastPathRefresh();
+                    if (!didFastPath)
                     {
-                        snap = ProbeTaskbarSpaceCore(nativeAutomation);
-                    }
-                    catch
-                    {
-                        snap = TaskbarSpaceSnapshot.Invalid();
-                    }
+                        Interlocked.Exchange(ref _dirtyFlag, 0);
+                        TaskbarSpaceSnapshot snap;
+                        try
+                        {
+                            snap = ProbeTaskbarSpaceCore(nativeAutomation);
+                        }
+                        catch
+                        {
+                            snap = TaskbarSpaceSnapshot.Invalid();
+                        }
 
-                    // 契约：停止后禁止 ProcessNewSnapshot
-                    if (Volatile.Read(ref _state) != STATE_RUNNING)
-                    {
-                        break;
-                    }
+                        // 契约：停止后禁止 ProcessNewSnapshot
+                        if (Volatile.Read(ref _state) != STATE_RUNNING)
+                        {
+                            break;
+                        }
 
-                    ProcessNewSnapshot(snap);
+                        bool changed = ProcessNewSnapshot(snap);
+                        if (snap != null && snap.IsValid && !changed)
+                        {
+                            if (_stableProbeCount < STABLE_POLLS_FOR_IDLE)
+                            {
+                                _stableProbeCount++;
+                            }
+                            CaptureFastPathBaseline(true);
+                        }
+                        else
+                        {
+                            _stableProbeCount = 0;
+                            CaptureFastPathBaseline(snap != null && snap.IsValid);
+                        }
+                    }
 
                     // 契约：停止后禁止 WaitOne disposed
                     if (Volatile.Read(ref _state) != STATE_RUNNING)
@@ -308,12 +470,18 @@ namespace WindicatorPlus
                         break;
                     }
 
+                    int waitMs = (_stableProbeCount >= STABLE_POLLS_FOR_IDLE && ProbeAttemptFunc == null)
+                        ? Math.Max(_pollIntervalMs, IDLE_FASTPATH_WAIT_MS)
+                        : _pollIntervalMs;
+
                     try
                     {
-                        if (_stopEvent.WaitOne(_pollIntervalMs))
+                        int idx = WaitHandle.WaitAny(waitHandles, waitMs);
+                        if (idx == 0)
                         {
                             break;
                         }
+                        // idx == 1 表示收到 NotifyActivity() 事件唤醒，立即进入下一轮探测
                     }
                     catch (ObjectDisposedException)
                     {
@@ -342,6 +510,11 @@ namespace WindicatorPlus
                     _stopEvent.Dispose();
                 }
                 catch { }
+                try
+                {
+                    _wakeEvent.Dispose();
+                }
+                catch { }
             }
         }
 
@@ -358,10 +531,10 @@ namespace WindicatorPlus
             }
         }
 
-        private void ProcessNewSnapshot(TaskbarSpaceSnapshot snap)
+        private bool ProcessNewSnapshot(TaskbarSpaceSnapshot snap)
         {
             // 停止后禁止向外部或内部状态处理新快照
-            if (Volatile.Read(ref _state) != STATE_RUNNING) return;
+            if (Volatile.Read(ref _state) != STATE_RUNNING) return false;
 
             bool changed = false;
             lock (_snapshotLock)
@@ -426,6 +599,7 @@ namespace WindicatorPlus
                 }
                 catch { }
             }
+            return changed;
         }
 
         public static TaskbarSpaceSnapshot EvaluateTaskbarSnapshot(

@@ -347,9 +347,16 @@ namespace WindicatorPlus
             return config;
         }
 
+        public static event Action<AppConfig> ConfigSaved;
+
         public static void Save(AppConfig config)
         {
             SaveTo(config, ConfigFilePath);
+            var handler = ConfigSaved;
+            if (handler != null)
+            {
+                try { handler(config); } catch { }
+            }
         }
 
         public static void SaveTo(AppConfig config, string filePath)

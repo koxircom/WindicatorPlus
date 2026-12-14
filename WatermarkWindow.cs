@@ -443,10 +443,19 @@ namespace WindicatorPlus
             _monitorThread = new Thread(MonitorThreadProc)
             {
                 IsBackground = true,
-                Priority = ThreadPriority.AboveNormal,
+                Priority = ThreadPriority.BelowNormal,
                 Name = "WatermarkHotkeyMonitorThread"
             };
             _monitorThread.Start();
+        }
+
+        internal void NotifyTaskbarActivity()
+        {
+            TaskbarSpaceMonitor monitor = _taskbarSpaceProvider as TaskbarSpaceMonitor;
+            if (monitor != null)
+            {
+                monitor.NotifyActivity();
+            }
         }
 
         internal void SetTaskbarSpaceProvider(ITaskbarSpaceProvider provider)
@@ -621,12 +630,13 @@ namespace WindicatorPlus
             bool lastReportedKeyDown = false;
             bool lastLeftDown = false;
             bool lastRightDown = false;
+            long lastFreshnessCheckTicks = Stopwatch.GetTimestamp();
 
             while (_isMonitoring)
             {
                 if (!_isEnabled || !IsHandleCreated || IsDisposed)
                 {
-                    Thread.Sleep(50);
+                    Thread.Sleep(150);
                     continue;
                 }
 
@@ -692,15 +702,17 @@ namespace WindicatorPlus
                 // 1. Taskbar Space Freshness Guard:
                 // 必须在 menu skip 之前执行，防止菜单打开期间空间数据变 stale 后仍显示过期占位
                 _topmostTick++;
-                if (_topmostTick % 10 == 0) // every ~150ms
+                long nowFreshTicks = Stopwatch.GetTimestamp();
+                if (((nowFreshTicks - lastFreshnessCheckTicks) * 1000) / Stopwatch.Frequency >= 400)
                 {
+                    lastFreshnessCheckTicks = nowFreshTicks;
                     CheckTaskbarSpaceFreshnessGuard();
                 }
 
                 // 菜单期间禁止轮询 hover 样式变化和 z-order 抢顶，但仍允许空间快照守护
                 if (_isContextMenuOpen)
                 {
-                    Thread.Sleep(50);
+                    Thread.Sleep(100);
                     continue;
                 }
 
@@ -795,7 +807,11 @@ namespace WindicatorPlus
                     }
                 }
 
-                Thread.Sleep(15);
+                bool isNearTarget = !targetRect.IsEmpty &&
+                    curPt.x >= targetRect.Left - 64 && curPt.x <= targetRect.Right + 64 &&
+                    curPt.y >= targetRect.Top - 64 && curPt.y <= targetRect.Bottom + 64;
+                int sleepMs = (_isInteractive || _isDragging || isKeyDown || isNearTarget || RuntimeTrace.IsEnabled) ? 25 : 120;
+                Thread.Sleep(sleepMs);
             }
         }
 
@@ -931,6 +947,7 @@ namespace WindicatorPlus
 
         private void OnDisplaySettingsChanged(object sender, EventArgs e)
         {
+            NotifyTaskbarActivity();
             if (IsHandleCreated && !IsDisposed)
             {
                 try
